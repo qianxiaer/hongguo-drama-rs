@@ -1,0 +1,66 @@
+[package]
+name = "hongguo-drama-rs"
+version = "0.1.0"
+description = "红果短剧 Rust / Tauri 2 桌面端"
+authors = ["hongguo-drama-rs contributors"]
+license = "GPL-3.0-only"
+edition = "2021"
+
+[lib]
+name = "hongguo_drama_rs_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+tower-http = { version = "0.6", features = ["cors"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "json", "stream", "http2", "system-proxy"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+sm3 = "0.4"
+aes = "0.8"
+cbc = "0.1"
+md-5 = "0.10"
+sha2 = "0.10"
+ed25519-dalek = "2"
+base64 = "0.22"
+hex = "0.4"
+flate2 = "1"
+rand = "0.8"
+url = "2"
+regex = "1"
+chrono = "0.4"
+uuid = { version = "1", features = ["v4"] }
+bytes = "1"
+futures-util = "0.3"
+parking_lot = "0.12"
+directories = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_System_Threading",
+  "Win32_Storage_FileSystem",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_System_Power",
+  "Win32_Security_Cryptography",
+  "Win32_System_Memory",
+] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

@@ -1,0 +1,128 @@
+name: Release Windows x64
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Frontend Dependencies & Build
+        shell: pwsh
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Rust Unit Tests
+        shell: pwsh
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build Tauri NSIS & Portable Binary
+        shell: pwsh
+        run: npx tauri build --bundles nsis
+
+      - name: Prepare Dual Release Assets (Portable + NSIS + Checksums + latest.json)
+        id: prep
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (-not $tag -or $tag -eq "main") {
+            $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+            $tag = "v$($pkg.version)"
+          }
+          $ver = $tag.TrimStart('v')
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+
+          $portableSrc = "src-tauri/target/release/hongguo-drama-rs.exe"
+          if (-not (Test-Path $portableSrc)) { throw "Missing portable exe: $portableSrc" }
+          $portableDst = "release-assets/hongguo-drama-rs-$tag-windows-x64-portable.exe"
+          Copy-Item -Force $portableSrc $portableDst
+
+          $nsisDir = "src-tauri/target/release/bundle/nsis"
+          $nsisFile = Get-ChildItem $nsisDir -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $nsisFile) { throw "Missing NSIS installer in $nsisDir" }
+          $setupDst = "release-assets/hongguo-drama-rs-$tag-windows-x64-setup.exe"
+          Copy-Item -Force $nsisFile.FullName $setupDst
+
+          $sums = @()
+          foreach ($f in @($portableDst, $setupDst)) {
+            $h = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sums += "$h  $(Split-Path $f -Leaf)"
+          }
+          $sums | Set-Content -Path "release-assets/SHA256SUMS.txt" -Encoding UTF8
+
+          $latest = @{
+            tag_name = $tag
+            version = $ver
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            assets = @(
+              (Split-Path $portableDst -Leaf),
+              (Split-Path $setupDst -Leaf),
+              "SHA256SUMS.txt"
+            )
+          } | ConvertTo-Json -Depth 4
+          $latest | Set-Content -Path "release-assets/latest.json" -Encoding UTF8
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "portable=$portableDst" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "setup=$setupDst" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Upload GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.prep.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            ${{ steps.prep.outputs.portable }}
+            ${{ steps.prep.outputs.setup }}
+            release-assets/SHA256SUMS.txt
+            release-assets/latest.json
+
+      - name: Verify Published Release Assets & latest.json
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.prep.outputs.tag }}"
+          $url = "https://github.com/${{ github.repository }}/releases/download/$tag/latest.json"
+          $verified = $false
+          for ($i = 1; $i -le 6; $i++) {
+            try {
+              $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 20
+              $text = if ($resp.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($resp.Content) } else { [string]$resp.Content }
+              $meta = $text | ConvertFrom-Json
+              if ($meta.tag_name -eq $tag -and
+                  ($meta.assets -contains "hongguo-drama-rs-$tag-windows-x64-portable.exe") -and
+                  ($meta.assets -contains "hongguo-drama-rs-$tag-windows-x64-setup.exe")) {
+                Write-Host "Verified latest.json for $tag on attempt $i"
+                $verified = $true
+                break
+              }
+            } catch {
+              Write-Host "Attempt $i failed: $($_.Exception.Message)"
+            }
+            Start-Sleep -Seconds 5
+          }
+          if (-not $verified) { throw "Release asset verification failed for $tag" }
